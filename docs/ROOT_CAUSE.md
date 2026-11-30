@@ -1,5 +1,18 @@
 # Agents Anywhere 桥接「持续离线」根因分析报告
 
+## 2026-11-30 告警复盘
+
+本机为 macOS，使用 DSH NEXT 2.0.21-next 和内置 Agents Anywhere 桥接。下列时间为北京时间。
+
+| 时间 | 观测 | 根因与处理 |
+|---|---|---|
+| 19:13 | Doctor 将窗口内 8 次失败报为疑似卡死。Connector 日志记录 `[Errno 8] nodename nor servname provided, or not known`。 | 认证请求在域名解析阶段失败。日志未指明故障主机，可能涉及服务地址或代理地址。Doctor 按原始日志前缀把它计入卡死次数。修正后单列 DNS 告警，由 Connector 自行重连。 |
+| 20:01 | Doctor 提示 15 分钟日志静默，失败次数为 0。随后云端确认设备在线、DSH 已运行，最近心跳距查询约十余秒。 | 正常的小型心跳可不产生日志。Doctor 将日志静默误用作卡死信号。修正后日志时间仅用于诊断，卡死检测依据窗口内的认证请求失败。 |
+
+下文保留 11 月 7 日的长时间离线调查。该事故的日志异常详情为空，且重试耗时与超时节奏吻合。
+
+---
+
 > 分析日期：2026-11-07 · 样本：simon 的 MacBook Air（macOS，DSH NEXT 2.0.21-next，AA dsh-bridge-next 2.1.0，httpx 0.28.1 / httpcore 1.0.9 / anyio 4.x）
 > 结论可信度：日志统计 + 源码行号 + 异常链源码 + 对照实验，四重证据闭环
 

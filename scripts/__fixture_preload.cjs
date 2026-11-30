@@ -6,4 +6,15 @@ try {
   const flag = process.env.DOCTOR_SMOKE_FLAG
   if (flag) fs.appendFileSync(flag, process.argv.join(' ') + '\n')
 } catch {}
+const socket = process.env.DOCTOR_SMOKE_SOCKET
+if (socket) {
+  fs.writeSync(1, JSON.stringify({
+    kind: 'connector.ready',
+    version: 1,
+    instanceId: 'smoke-fixture',
+    pid: process.pid,
+    endpoint: { unixPath: socket },
+    key: 'mk_test_fixture',
+  }) + '\n')
+}
 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)

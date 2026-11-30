@@ -8,6 +8,7 @@ export interface Config {
   cleanExitStaleMinutes?: number
   failureThreshold?: number
   windowMinutes?: number
+  /** @deprecated 日志静默仅用于诊断。保留此字段以兼容现有配置。 */
   logSilenceMinutes?: number
   cooldownMinutes?: number
   maxRestartsPerDay?: number
@@ -26,7 +27,7 @@ export const Config: z<Config> = z.object({
   cleanExitStaleMinutes: z.number().default(30).min(5).max(1440).description('exit=0（stdin 关闭受控退出）陈旧窗口（分钟）：超过后无人处理即自动拉起；exit=143（面板停止）永不自动拉起'),
   failureThreshold: z.number().default(4).min(2).max(100).description('卡死判定：窗口内失败次数阈值'),
   windowMinutes: z.number().default(10).min(1).max(120).description('失败统计窗口（分钟）'),
-  logSilenceMinutes: z.number().default(15).min(5).max(240).description('日志静默判定（分钟）：进程存活但 AA 日志无写入'),
+  logSilenceMinutes: z.number().min(5).max(240).description('旧版配置项，仅供兼容；日志静默时间用于诊断'),
   cooldownMinutes: z.number().default(60).min(5).max(1440).description('两次自动恢复的最短间隔（分钟）'),
   maxRestartsPerDay: z.number().default(6).min(1).max(48).description('每日自动恢复上限'),
   pollSeconds: z.number().default(30).min(10).max(600).description('检查间隔（秒）'),

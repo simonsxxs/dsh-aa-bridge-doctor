@@ -7,6 +7,7 @@ export interface Config {
     cleanExitStaleMinutes?: number;
     failureThreshold?: number;
     windowMinutes?: number;
+    /** @deprecated 日志静默仅用于诊断。保留此字段以兼容现有配置。 */
     logSilenceMinutes?: number;
     cooldownMinutes?: number;
     maxRestartsPerDay?: number;

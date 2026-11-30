@@ -2,17 +2,22 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { describe, it } from 'node:test'
+import { describe, it, type TestContext } from 'node:test'
 import { classify, type DetectorInput } from '../../src/host/detector.js'
+import { startDoctor } from '../../src/host/index.js'
 import { parseLine, scanRecentFailures } from '../../src/host/logscan.js'
+import { aaPaths } from '../../src/host/paths.js'
 import { splitCommandLine } from '../../src/host/process.js'
 
 const base: DetectorInput = {
   runtimeRecordExists: true,
   processAlive: true,
   failuresInWindow: 0,
+  dnsFailuresInWindow: 0,
   failureThreshold: 5,
 }
+
+const DNS_FAILURE = 'backend authentication request failed: [Errno 8] nodename nor servname provided, or not known; reconnecting in 3.0s'
 
 describe('detector.classify', () => {
   it('未安装时不做任何动作', () => {
@@ -48,29 +53,19 @@ describe('detector.classify', () => {
   })
 
   it('死亡 + 失败同时存在 → 优先 exited', () => {
-    const out = classify({ ...base, processAlive: false, failuresInWindow: 99 })
+    const out = classify({ ...base, processAlive: false, failuresInWindow: 99, dnsFailuresInWindow: 99 })
     assert.equal(out.state, 'exited')
+  })
+
+  it('域名解析失败达到阈值时仅发网络提示，即使另有认证重试', () => {
+    const out = classify({ ...base, failuresInWindow: 5, dnsFailuresInWindow: 8 })
+    assert.equal(out.state, 'dns-failure')
+    assert.equal(out.shouldNotify, true)
+    assert.equal(out.healApplicable, false)
   })
 })
 
-describe('detector.classify（日志静默变体 + 默认参数覆盖验证）', () => {
-  it('进程存活但日志静默 ≥ 阈值 → wedged（事件循环挂死特征）', () => {
-    const out = classify({ ...base, failuresInWindow: 0, newestLogAgeMin: 20, logSilenceMinutes: 15 })
-    assert.equal(out.state, 'wedged')
-    assert.match(out.reason, /日志已静默/)
-    assert.equal(out.healApplicable, true)
-  })
-
-  it('日志静默未达阈值 → healthy', () => {
-    const out = classify({ ...base, newestLogAgeMin: 10, logSilenceMinutes: 15 })
-    assert.equal(out.state, 'healthy')
-  })
-
-  it('newestLogAgeMin 为 null（日志文件缺失）→ 不触发静默判定', () => {
-    const out = classify({ ...base, newestLogAgeMin: null, logSilenceMinutes: 15 })
-    assert.equal(out.state, 'healthy')
-  })
-
+describe('detector.classify（默认参数覆盖验证）', () => {
   it('默认参数对 63s 节奏覆盖（本机事故形态）：10 分钟窗口 ≥4 次', () => {
     const cadence63 = Math.floor((10 * 60) / 63) // ≈9
     const out = classify({ ...base, failuresInWindow: cadence63, failureThreshold: 4 })
@@ -88,6 +83,54 @@ describe('detector.classify（日志静默变体 + 默认参数覆盖验证）',
     const out = classify({ ...base, failuresInWindow: cadence63, failureThreshold: 5, windowMinutes: 5 } as DetectorInput)
     assert.equal(out.state, 'healthy') // 旧参数下确实检不出——这就是为什么改了默认
   })
+})
+
+async function inspectDoctorLog(t: TestContext, records: { time: string; level: string; message: string }[]) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-doctor-test-'))
+  const paths = aaPaths(home)
+  const originalPath = process.env.PATH
+  process.env.PATH = home
+  t.after(() => {
+    if (originalPath === undefined) delete process.env.PATH
+    else process.env.PATH = originalPath
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+
+  fs.mkdirSync(paths.logsDir, { recursive: true })
+  fs.writeFileSync(paths.runtimeRecord, JSON.stringify({ runtime: { pid: process.pid } }))
+  fs.writeFileSync(path.join(paths.logsDir, 'runtime-00000000000000000001.jsonl'),
+    JSON.stringify(records.map((record) => ({ source: 'connector', record }))) + '\n')
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const stop = startDoctor({ enabled: true, logSilenceMinutes: 15, autoRestartExited: true, autoRestartWedged: true }, paths)
+  try {
+    t.mock.timers.tick(8000)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(fs.existsSync(paths.doctorState), false, '不应消耗任何自动恢复配额')
+    return fs.readFileSync(paths.doctorLog, 'utf8')
+  } finally {
+    stop()
+  }
+}
+
+it('空闲 Connector 超过旧日志阈值时保持健康', async (t) => {
+  const log = await inspectDoctorLog(t, [{
+    time: new Date(Date.now() - 20 * MIN).toISOString(),
+    level: 'INFO',
+    message: 'connector heartbeat sent',
+  }])
+  assert.match(log, /恢复正常: .*日志新鲜度=20分钟前/)
+  assert.doesNotMatch(log, /检测到 wedged|恢复结果/)
+})
+
+it('复现 8 次域名解析失败，即使开启卡死自愈也只走网络诊断', async (t) => {
+  const log = await inspectDoctorLog(t, Array.from({ length: 8 }, (_, i) => ({
+    time: new Date(Date.now() - (i + 1) * 4000).toISOString(),
+    level: 'WARNING',
+    message: DNS_FAILURE,
+  })))
+  assert.match(log, /检测到 dns-failure: .*域名解析失败 8 次/)
+  assert.doesNotMatch(log, /检测到 wedged|处理：|恢复结果/)
 })
 
 describe('logscan.parseLine', () => {
@@ -113,6 +156,19 @@ describe('logscan.parseLine', () => {
     assert.equal(r.failCount, 2)
     assert.equal(r.lastFailAt, '2026-11-07T12:03:00+08:00')
     assert.equal(r.newestAt, '2026-11-07T12:04:00+08:00')
+  })
+
+  it('窗口内的域名解析失败单列，空超时仍计入认证重试', () => {
+    const record = (time: string, message: string) => ({ source: 'connector', record: { time, message } })
+    const line = JSON.stringify([
+      record('2026-11-07T11:59:59+08:00', DNS_FAILURE),
+      record('2026-11-07T12:02:00+08:00', DNS_FAILURE),
+      record('2026-11-07T12:03:00+08:00', 'backend authentication request failed: ; reconnecting'),
+    ])
+    const result = parseLine(line, windowStart)
+    assert.equal(result.dnsFailCount, 1)
+    assert.equal(result.failCount, 1)
+    assert.equal(result.lastFailAt, '2026-11-07T12:03:00+08:00')
   })
 
   it('窗口之前的失败不计入', () => {

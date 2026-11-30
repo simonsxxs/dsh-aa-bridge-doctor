@@ -13,15 +13,18 @@ import path from 'node:path'
 
 export interface LogScanResult {
   failures: number
+  dnsFailures: number
   lastFailureAt: string | null
   newestLogTime: string | null
 }
 
 const FAILURE_MARKER = 'backend authentication request failed'
+const DNS_ERROR = /\b(?:EAI_AGAIN|EAI_NONAME|ENOTFOUND|nodename nor servname provided|name or service not known|temporary failure in name resolution|no such host is known|getaddrinfo failed)\b/i
 
 /** 单行解析结果：窗口内失败次数、最后失败时间（含毫秒便于数值比较）、该行最新记录时间 */
 export interface ParsedLine {
   failCount: number
+  dnsFailCount: number
   lastFailAt: string | null
   lastFailAtMs: number | null
   newestAt: string | null
@@ -32,7 +35,7 @@ export interface ParsedLine {
 export function parseLine(line: string, windowStartMs: number): ParsedLine {
   // 评审修复 #7：时间比较一律用 Date.parse 的毫秒值——ISO 字符串直比在混合时区
   // （+08:00 vs Z）下会把较早的 +08:00 时间判为更晚。
-  const out: ParsedLine = { failCount: 0, lastFailAt: null, lastFailAtMs: null, newestAt: null, newestAtMs: null }
+  const out: ParsedLine = { failCount: 0, dnsFailCount: 0, lastFailAt: null, lastFailAtMs: null, newestAt: null, newestAtMs: null }
   const trimmed = line.trim()
   let arr: unknown
   try {
@@ -53,12 +56,17 @@ export function parseLine(line: string, windowStartMs: number): ParsedLine {
       out.newestAtMs = ts
     }
     const msg = rec.message
-    if (typeof msg === 'string' && msg.includes(FAILURE_MARKER) && ts >= windowStartMs) {
-      out.failCount += 1
-      if (out.lastFailAtMs === null || ts > out.lastFailAtMs) {
-        out.lastFailAt = t
-        out.lastFailAtMs = ts
-      }
+    if (typeof msg !== 'string' || ts < windowStartMs) continue
+    const markerAt = msg.indexOf(FAILURE_MARKER)
+    if (markerAt < 0) continue
+    if (DNS_ERROR.test(msg.slice(markerAt + FAILURE_MARKER.length))) {
+      out.dnsFailCount += 1
+      continue
+    }
+    out.failCount += 1
+    if (out.lastFailAtMs === null || ts > out.lastFailAtMs) {
+      out.lastFailAt = t
+      out.lastFailAtMs = ts
     }
   }
   return out
@@ -73,13 +81,13 @@ export function scanRecentFailures(logsDir: string, windowMinutes: number, now =
       .filter((f) => f.startsWith('runtime-') && f.endsWith('.jsonl'))
       .sort()
   } catch {
-    return { failures: 0, lastFailureAt: null, newestLogTime: null }
+    return { failures: 0, dnsFailures: 0, lastFailureAt: null, newestLogTime: null }
   }
-  if (files.length === 0) return { failures: 0, lastFailureAt: null, newestLogTime: null }
 
   // 扫描最近两个分段文件（窗口可能跨越轮转边界；旧文件整段超出窗口时自然计 0）
   const candidates = files.slice(-2)
   let failures = 0
+  let dnsFailures = 0
   let lastFailureAt: string | null = null
   let lastFailAtMs: number | null = null
   let newestLogTime: string | null = null
@@ -110,6 +118,7 @@ export function scanRecentFailures(logsDir: string, windowMinutes: number, now =
     if (readFrom > 0 && lines.length > 0) lines.shift()
     for (const line of lines) {
       const r = parseLine(line, windowStartMs)
+      dnsFailures += r.dnsFailCount
       if (r.failCount > 0) {
         failures += r.failCount
         if (r.lastFailAtMs !== null && (lastFailAtMs === null || r.lastFailAtMs > lastFailAtMs)) {
@@ -124,5 +133,5 @@ export function scanRecentFailures(logsDir: string, windowMinutes: number, now =
     }
   }
 
-  return { failures, lastFailureAt, newestLogTime }
+  return { failures, dnsFailures, lastFailureAt, newestLogTime }
 }

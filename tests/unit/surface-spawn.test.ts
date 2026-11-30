@@ -113,10 +113,11 @@ describe('process.spawnConnectorDetached（ready 捕获，v0.3.4）', () => {
     }
   })
 
-  it('就绪前退出 → ready 拒绝', async () => {
+  it('就绪前退出 → 延迟读取失败结果也不会抛出未处理异常', async () => {
     const script = 'process.exit(0)' // 不打印就绪行直接退出
     const r = spawnConnectorDetached(process.execPath, ['-e', script], {})
     assert.equal(r.ok, true)
+    await sleep(200)
     await assert.rejects(r.ready!, /就绪前退出/)
   })
 })

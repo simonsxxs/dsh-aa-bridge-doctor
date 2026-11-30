@@ -1,6 +1,6 @@
 {
   "name": "dsh-aa-bridge-doctor",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "Detect and auto-recover Agents Anywhere bridge wedge (persistent device offline) for DeepSeek Harness",
   "repository": {
     "type": "git",
@@ -20,6 +20,8 @@
     "lib",
     "cordis.patch.yml",
     "README.md",
+    "README.en.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "dsh": {
@@ -34,18 +36,22 @@
     "smoke:apply": "tsx scripts/smoke-apply.mjs",
     "smoke:heal": "tsx scripts/smoke-heal.mjs",
     "check": "npm run typecheck && npm run build && npm run test",
-    "rc": "npm run check && npm run smoke:apply && npm run smoke:heal && npm run smoke:cordis && npm pack --dry-run",
+    "rc": "npm run check && npm run smoke:apply && npm run smoke:heal && npm run smoke:cordis && npm run smoke:package",
     "prepublishOnly": "npm run check && npm pack --dry-run",
     "smoke:cordis": "tsx scripts/smoke-cordis.mjs",
+    "smoke:package": "node scripts/smoke-package.mjs",
     "prepare": "npm run build"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.0.4 || ~4.1.0",
-    "@deepseek-ai/schemastery": "~3.18.4 || ~3.19.0"
+    "@deepseek-ai/cordis": "~4.0.4 || ~4.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/schemastery": "3.19.0",
     "@types/node": "^24.13.3",
     "tsx": "4.21.0",
     "typescript": "5.9.3"
@@ -69,6 +75,7 @@
     "bridge-doctor"
   ],
   "dependencies": {
+    "@deepseek-ai/schemastery": "3.19.0",
     "meshcall": "0.3.0"
   }
 }

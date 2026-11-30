@@ -9,12 +9,14 @@
  */
 export interface LogScanResult {
     failures: number;
+    dnsFailures: number;
     lastFailureAt: string | null;
     newestLogTime: string | null;
 }
 /** 单行解析结果：窗口内失败次数、最后失败时间（含毫秒便于数值比较）、该行最新记录时间 */
 export interface ParsedLine {
     failCount: number;
+    dnsFailCount: number;
     lastFailAt: string | null;
     lastFailAtMs: number | null;
     newestAt: string | null;

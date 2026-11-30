@@ -8,6 +8,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
+import { mock } from 'node:test'
 import { pathToFileURL } from 'node:url'
 
 const mod = await import(pathToFileURL('lib/index.js').href)
@@ -106,9 +107,22 @@ try {
   // ③ exited（自动拉起开启，但夹具无源码 → 预期恢复失败日志 = 路径走到恢复）
   {
     const home = makeFixtureHome('exited', { pid: 999_999_999, failures: 0 })
-    const dispose = mod.startDoctor({ ...baseConfig, autoRestartExited: true }, (await import('../src/host/paths.js')).aaPaths(home))
-    await new Promise((r) => setTimeout(r, 11_000))
-    dispose()
+    const paths = (await import('../src/host/paths.js')).aaPaths(home)
+    mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] })
+    const dispose = mod.startDoctor({ ...baseConfig, autoRestartExited: true }, paths)
+    try {
+      mock.timers.tick(8_000)
+      await new Promise((r) => setImmediate(r))
+      const startup = fs.readFileSync(paths.doctorLog, 'utf8')
+      if (!startup.includes('启动宽限期内') || startup.includes('恢复结果')) {
+        throw new Error('启动宽限期内不应尝试拉起')
+      }
+      mock.timers.tick(62_000)
+      await new Promise((r) => setImmediate(r))
+    } finally {
+      dispose()
+      mock.timers.reset()
+    }
     const log = readLog(home, 'exited')
     results.push([
       '③ exited: 检出 + 走到恢复路径（夹具缺源码，预期失败）',

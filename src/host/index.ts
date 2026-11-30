@@ -18,7 +18,6 @@ export const name = 'dsh-aa-bridge-doctor'
 const DEFAULTS = {
   failureThreshold: 4,
   windowMinutes: 10,
-  logSilenceMinutes: 15,
   cooldownMinutes: 60,
   maxRestartsPerDay: 6,
   pollSeconds: 30,
@@ -69,7 +68,6 @@ export function startDoctor(
   const settings = {
     failureThreshold: config.failureThreshold ?? DEFAULTS.failureThreshold,
     windowMinutes: config.windowMinutes ?? DEFAULTS.windowMinutes,
-    logSilenceMinutes: config.logSilenceMinutes ?? DEFAULTS.logSilenceMinutes,
     cooldownMinutes: config.cooldownMinutes ?? DEFAULTS.cooldownMinutes,
     maxRestartsPerDay: config.maxRestartsPerDay ?? DEFAULTS.maxRestartsPerDay,
     pollSeconds: Math.max(10, config.pollSeconds ?? DEFAULTS.pollSeconds),
@@ -155,7 +153,6 @@ async function runOnce(
   settings: {
     failureThreshold: number
     windowMinutes: number
-    logSilenceMinutes: number
     cooldownMinutes: number
     maxRestartsPerDay: number
     pollSeconds: number
@@ -192,7 +189,7 @@ async function runOnce(
     }
   }
 
-  // 3) 窗口内失败计数 + 日志新鲜度
+  // 3) 窗口内失败计数；日志时间仅供诊断，空闲 Connector 可在保持在线时停止写日志。
   const scan = scanRecentFailures(paths.logsDir, settings.windowMinutes)
   const newestLogAgeMin =
     scan.newestLogTime !== null ? (Date.now() - Date.parse(scan.newestLogTime)) / 60_000 : null
@@ -202,9 +199,8 @@ async function runOnce(
     runtimeRecordExists: recordExists,
     processAlive,
     failuresInWindow: scan.failures,
+    dnsFailuresInWindow: scan.dnsFailures,
     failureThreshold: settings.failureThreshold,
-    newestLogAgeMin,
-    logSilenceMinutes: settings.logSilenceMinutes,
   })
 
   if (verdict.state === 'not-installed') return
@@ -256,8 +252,19 @@ async function runOnce(
   }
   healthLog.lastState = verdict.state
 
+  // 持续异常按状态变化和提醒间隔去重。重连仍由 Connector 自己处理。
+  const shouldSurface = shouldSurfaceAbnormal(prevState, verdict.state, abnormalNotify.lastNotifyAt, Date.now())
+  if (shouldSurface) abnormalNotify.lastNotifyAt = Date.now()
+
   // 5) 冷却/配额 + 模式开关
   const kind = verdict.state
+  if (kind === 'dns-failure') {
+    if (shouldSurface) {
+      appendLog(paths.doctorLog, `检测到 dns-failure: 近${settings.windowMinutes}分钟${verdict.reason} | 自动恢复=由 Connector 重连`)
+      notify('AA Bridge Doctor', '连接 Agents Anywhere 时域名解析多次失败。请检查本机网络、DNS 和代理设置。Connector 会自行重试。')
+    }
+    return
+  }
   const gate = healer.canHeal(kind, settings.cooldownMinutes, settings.maxRestartsPerDay)
   let autoEnabled = verdict.state === 'exited' ? config.autoRestartExited : config.autoRestartWedged
 
@@ -277,11 +284,6 @@ async function runOnce(
       exitGuardReason = `实例启动宽限期内（< ${STARTUP_GRACE_MS / 1000}s），等待以避免与官方插件自启竞争`
     }
   }
-
-  // 5.2) 呈现去重（v0.3.3）：状态变化立即记录+通知；持续同一异常每 30 分钟提醒一次。
-  //      此前每轮轮询无条件写日志+通知，通知中心被灌满（2026-11-30 事故）。
-  const shouldSurface = shouldSurfaceAbnormal(prevState, verdict.state, abnormalNotify.lastNotifyAt, Date.now())
-  if (shouldSurface) abnormalNotify.lastNotifyAt = Date.now()
 
   if (shouldSurface) {
     appendLog(

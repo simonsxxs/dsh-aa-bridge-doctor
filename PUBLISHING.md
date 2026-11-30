@@ -1,55 +1,23 @@
-# 发布手册 / PUBLISHING
+# 发布手册
 
-> 发布前一次性配置完成后，按本手册执行即可。所有检查已在本地验证通过（`npm run check` 全绿）。
+## 生成安装包
 
-## 0. 前置条件
-
-- [ ] GitHub 账号（用于开源仓库）
-- [ ] npm 账号（用于 `npm publish`；首次发布建议创建 **automation** 类型的 access token）
-- [ ] 决定包名：`dsh-aa-bridge-doctor`（已在 package.json 中，如需改名先改 package.json + cordis.patch.yml 的 name）
-
-## 1. GitHub 仓库
+在插件项目根目录运行：
 
 ```bash
-cd dsh-aa-bridge-doctor
-git remote add origin git@github.com:<你的账号>/dsh-aa-bridge-doctor.git
-git push -u origin main          # 本地已有 4+ 个提交，工作区干净
+npm ci
+npm run rc
+npm pack
 ```
 
-仓库建议设置：
+`npm run rc` 包含类型检查、构建、单元测试、进程恢复与 DSH 插件加载测试，以及在独立目录真实安装并加载压缩包。安装包包含插件配置、编译产物、安装说明、变更记录和许可证。
 
-- Description: `Detect & auto-recover Agents Anywhere bridge wedge for DeepSeek Harness (device permanently offline on your phone) — 桥接医生`
-- Topics: `deepseek-harness`, `agents-anywhere`, `dsh-plugin`, `watchdog`, `self-healing`
-- 开启 Issues
+在独立目录用 `npm install /绝对路径/dsh-aa-bridge-doctor-<版本>.tgz` 核对依赖安装，再通过 DSH 的「插件 → 添加插件」加载压缩包。启用后观察插件日志和远程控制面板。确认报告所列平台与实际验证环境一致。
 
-## 2. npm 发布
+## 公开分发
 
-```bash
-npm login                        # 或: npm config set //registry.npmjs.org/:_authToken=<token>
-npm run check                    # 最终验证（typecheck + build + 30 测试）
-npm publish                      # prepublishOnly 会再跑一遍 check + pack 干跑
-```
+- GitHub Release 使用与 `package.json` 一致的版本标签，附上同一份已验收的 `.tgz`。发布说明引用 `CHANGELOG.md` 中对应版本。
+- 若同步到 npm，按 npm 账号的登录流程认证，再在项目根目录运行 `npm publish`。发布后核对注册表版本与归档内容。
+- 确认公开页面展示 README 中的完整作者信息，下载包与本地验收文件一致。
 
-发布后在 npm 包页完善 README（会自动使用仓库的 README.md）。
-
-## 3. 验证发布物
-
-```bash
-npm view dsh-aa-bridge-doctor
-npm pack dsh-aa-bridge-doctor && tar -tzf dsh-aa-bridge-doctor-*.tgz   # 应含 lib/ cordis.patch.yml README LICENSE
-```
-
-在一台干净机器上按 README「安装」章节实测一遍（方式 C 手动流程已在开发机演练通过）。
-
-## 4. 上游 issue
-
-- 草稿在仓库外一份：`../upstream-issue-draft.md`（相对本目录）
-- 目标：[#381](https://github.com/anywhere-labs/Agents-Anywhere/issues/381) 追加评论（或开新 issue 引用 #381/#501/dsh-desktop#1334）
-- 提交前替换占位符（机器信息），删掉文末中文对照小节
-
-## 5. 版本策略
-
-- 修复：patch（0.1.x）
-- 新检测签名/新恢复动作：minor（0.x.0）
-- `CHANGELOG.md` 每次发版必须更新
-- 上游修复落地后：在 README 标注「自 AA vX.Y 起上游已修复 A/B，本插件仅覆盖 C缺口」并继续维护检测告警层
+GitHub 仓库：[simonsxxs/dsh-aa-bridge-doctor](https://github.com/simonsxxs/dsh-aa-bridge-doctor)

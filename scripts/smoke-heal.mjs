@@ -7,15 +7,27 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { spawn } from 'node:child_process'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
+import { startFixtureControl } from './fixture-control.ts'
 
-const mod = await import(pathToFileURL('lib/index.js').href)
-const { Healer } = await import(pathToFileURL('lib/healer.js').href)
-const { aaPaths } = await import(pathToFileURL('lib/paths.js').href)
+const { Healer } = await import('../lib/healer.js')
+const { aaPaths } = await import('../lib/paths.js')
 
 const results = []
 const cleanupProcs = []
 const cleanupDirs = []
+const cleanupServers = []
+const staticPreload = fileURLToPath(new URL('./__fixture_preload.cjs', import.meta.url))
+
+async function useControlFixture(fx, response) {
+  const endpoint = path.join(fx.home, 'control.sock')
+  const server = await startFixtureControl(endpoint, response)
+  cleanupServers.push(server)
+  process.env.NODE_OPTIONS = `--require "${staticPreload}"`
+  process.env.DOCTOR_SMOKE_FLAG = fx.preloadFlag
+  process.env.DOCTOR_SMOKE_SOCKET = endpoint
+  return server.calls
+}
 
 function makeFixture(tag, wedgeFailures) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), `doctor-heal-${tag}-`))
@@ -97,15 +109,6 @@ function waitDead(pid, ms = 8000) {
   })
 }
 
-async function waitMarker(marker, ms = 8000) {
-  const deadline = Date.now() + ms
-  while (Date.now() < deadline) {
-    if (fs.existsSync(marker)) return fs.readFileSync(marker, 'utf8')
-    await new Promise((r) => setTimeout(r, 300))
-  }
-  return null
-}
-
 try {
   // ② wedged：真实杀掉 → 假 uv 重新拉起
   // wedged 进程以 Connector 形态运行（假 uv + anywhere-cli 参数），使 PID 防线判定其为 Connector
@@ -115,9 +118,7 @@ try {
     // 预载必须在生成 oldProc 之前启用：node 副本的主模块 'run' 不存在，
     // 无预载会在 ~100ms 内 ENOENT 死亡；预载阻塞后 oldProc 与 healer 的
     // 标准 argv 拉起（③ 同理）都与真实 Connector 一样长驻
-    const staticPreload = path.join(path.dirname(new URL(import.meta.url).pathname), '__fixture_preload.cjs')
-    process.env.NODE_OPTIONS = `--require ${staticPreload}`
-    process.env.DOCTOR_SMOKE_FLAG = fx.preloadFlag // 每场景独立 flag（五轮闭环修复）
+    const calls = await useControlFixture(fx)
     const oldProc = spawn(fx.uvBin, ['run', '--directory', fx.sourceDir, 'anywhere-cli', 'rpc', '--config', fx.configPath], { stdio: 'ignore' })
     cleanupProcs.push(oldProc)
     await new Promise((r) => setTimeout(r, 500))
@@ -131,7 +132,8 @@ try {
     const relaunchLine = fs.existsSync(fx.preloadFlag)
       ? fs.readFileSync(fx.preloadFlag, 'utf8').split('\n').some((l) => l.includes('anywhere-cli') && l.includes('rpc'))
       : false
-    const ok = outcome.ok && oldDead && newAlive && outcome.pid !== undefined && markerLines >= markerBefore + 1 && relaunchLine
+    const ok = outcome.ok && oldDead && newAlive && outcome.pid !== undefined &&
+      markerLines >= markerBefore + 1 && relaunchLine && calls.join(',') === 'start,getState'
     results.push([
       '② wedged: PID 防线放行 + SIGTERM 生效 + 假 uv 二次调用（记录数闭环）+ 新进程拉起',
       ok,
@@ -143,7 +145,7 @@ try {
   // ③ exited：进程早已死亡 → 假 uv 重新拉起（五轮闭环：独立 flag + relaunch 记录断言）
   {
     const fx = makeFixture('exited', 0)
-    process.env.DOCTOR_SMOKE_FLAG = fx.preloadFlag // 本场景自己的记录路径
+    const calls = await useControlFixture(fx)
     const healer = new Healer(fx.paths, (l) => console.log(`    [log] ${l}`), fx.uvBin)
     const outcome = await healer.relaunchExited('dsh-plugin')
     const newAlive = outcome.pid ? alive(outcome.pid) : false
@@ -152,7 +154,7 @@ try {
       : 0
     const ok =
       outcome.ok && outcome.pid !== undefined && newAlive &&
-      ownFlagLines >= 1 // relaunch 确实在本场景夹具上留下了调用记录
+      ownFlagLines >= 1 && calls.join(',') === 'start,getState'
     results.push([
       '③ exited: 返回新 pid + 新进程存活 + 本夹具调用记录闭环',
       ok,
@@ -162,6 +164,7 @@ try {
   }
   // ②③ 结束：关闭 NODE_OPTIONS 预载（⑤ 依赖"启动即死"，node 找不到主模块需能正常退出）
   delete process.env.NODE_OPTIONS
+  delete process.env.DOCTOR_SMOKE_SOCKET
 
   // ④ 身份拒绝：无辜进程（sleep）不具 Connector 形态 → 防御中止、毫发无损（评审 #2/#3 路径）
   {
@@ -198,6 +201,16 @@ try {
       `outcome=${JSON.stringify(outcome)}`,
     ])
   }
+  // ⑥ 控制面接受启动但缺失 running 确认：回收已启动的测试子进程。
+  {
+    const fx = makeFixture('unknown-state', 0)
+    const calls = await useControlFixture(fx, {})
+    const healer = new Healer(fx.paths, (l) => console.log(`    [log] ${l}`), fx.uvBin)
+    const outcome = await healer.relaunchExited()
+    const ok = !outcome.ok && outcome.detail.includes('runtime 未能存活') &&
+      outcome.pid !== undefined && !alive(outcome.pid) && calls.join(',') === 'start,getState'
+    results.push(['⑥ 状态不明：启动结果判为失败，测试进程已回收', ok, JSON.stringify(outcome)])
+  }
 } finally {
   for (const p of cleanupProcs) {
     try {
@@ -205,6 +218,7 @@ try {
       else p.kill('SIGKILL')
     } catch {}
   }
+  await Promise.all(cleanupServers.map((server) => server.close()))
   for (const d of cleanupDirs) fs.rmSync(d, { recursive: true, force: true })
 }
 

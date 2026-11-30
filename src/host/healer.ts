@@ -293,7 +293,7 @@ export class Healer {
         status?: string
         lastError?: string | null
       }
-      if (!state || state.running === false) {
+      if (state?.running !== true) {
         const detail = `start 后 runtime 未能存活（status=${state?.status ?? '?'} lastError=${state?.lastError ?? '无'}）`
         this.log(`起桥失败（回收壳进程）: ${detail}`)
         await terminate(pid)

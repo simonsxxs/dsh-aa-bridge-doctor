@@ -19,13 +19,14 @@ The common shape (regardless of the internal failure class): **process alive + r
 A read-only watcher runs every `pollSeconds` and combines three signals:
 
 1. **Process**: pid from `~/.agents-anywhere/connector-runtime.json`, liveness-checked
-2. **Logs**: auth-failure count from `~/.agents-anywhere/logs/runtime-*.jsonl` within the window
+2. **Logs**: separate counts for DNS lookup failures and other authentication request failures from `~/.agents-anywhere/logs/runtime-*.jsonl`
 3. *(optional)* **Cloud**: device/runtime status from the AA server API (`checkDeviceApi`)
 
 | Verdict | Condition | Default action |
 |---|---|---|
 | `exited` | record exists, process dead. **Exit-code triage (v0.3.3)**: exit=143 (panel stop / SIGTERM) never auto-relaunches at any age; exit=0 (stdin-EOF controlled exit — the shape produced when DSH quits and the host closes the pipe) waits fresh, then auto-relaunches after `cleanExitStaleMinutes` (default 30) if nobody handled it; abnormal exit codes auto-relaunch after a 10-minute stale window (dsh-desktop#1334); no exit record = unknown death, relaunch allowed immediately. A newer `[process] running` event invalidates the old exit record. First 60s after plugin start is a grace period (avoids racing the official plugin's own boot-time autostart) | notify (immediately on state change, then every 30 min while it persists); auto-relaunch when `autoRestartExited` and triage passes |
-| `wedged` | process alive AND (failures ≥ `failureThreshold` OR AA log silent ≥ `logSilenceMinutes` — event-loop hang variant) | notify (same dedup); auto-restart when `autoRestartWedged` (identity check → preflight → SIGTERM → liveness verification) |
+| `wedged` | process alive and authentication failures within the configured window ≥ `failureThreshold` | notify (same dedup); auto-restart when `autoRestartWedged` (identity check → preflight → SIGTERM → liveness verification) |
+| `dns-failure` | process alive and DNS lookup failures within the configured window ≥ `failureThreshold` | prompt the user to check network, DNS, and proxy settings while the Connector retries |
 | `stuck-syncing` | (needs `checkDeviceApi`) DSH Runtime stuck at "Syncing DSH sessions…" ≥ 15 min | notify with recovery guidance (#501 shape) |
 | `healthy` / `not-installed` | otherwise | no action |
 
@@ -37,11 +38,9 @@ Relaunch path: prefers the **uv bundled with DSH NEXT** (`app.asar.unpacked/@dat
 
 Requires DeepSeek Harness + `@agents-anywhere/dsh-bridge-next` (logged in).
 
-```bash
-dsh plugin --profile desktop add dsh-aa-bridge-doctor   # once published
-```
+In DSH, open **Plugins → Add plugin** and enter the absolute path to the prebuilt `dsh-aa-bridge-doctor-0.3.6.tgz`. For a source install, run `npm ci` and `npm run check`, then enter the project directory instead. Enable the bundle, follow the DSH restart prompt, and check that Connector is running.
 
-Manual install (verified against real DSH NEXT profiles) — see [README.md 方式 C](./README.md).
+Once the revised package is published to npm, use its name `dsh-aa-bridge-doctor` in the same dialog or run `dsh plugin --profile web add dsh-aa-bridge-doctor` for a CLI-managed Web instance.
 
 ## Configuration (DSH settings page)
 
@@ -54,7 +53,7 @@ Manual install (verified against real DSH NEXT profiles) — see [README.md 方�
 | `cleanExitStaleMinutes` | `30` | stale window (minutes) for exit=0 (stdin-EOF controlled exit): auto-relaunch after it if unhandled; exit=143 (panel stop) never auto-relaunches |
 | `failureThreshold` / `windowMinutes` | `4` / `10` | wedge signature (derived from the #381 60–120s cadence; the old 5/5 missed it) |
 | `cooldownMinutes` / `maxRestartsPerDay` | `60` / `6` | anti-flapping |
-| `logSilenceMinutes` | `15` | log-silence detection while the process is alive |
+| `logSilenceMinutes` | legacy configuration | Log timestamps are used for diagnostics |
 | `pollSeconds` | `30` | check interval |
 | `checkDeviceApi` | `false` | cloud cross-check incl. #501 detection |
 
@@ -86,16 +85,17 @@ Pure-tsc build, no native bundler, Node ≥ 22.19.
 
 Gitee mirror: [gitee.com/simonsxx/dsh-aa-bridge-doctor](https://gitee.com/simonsxx/dsh-aa-bridge-doctor) (read-only mirror for faster access in China; GitHub is authoritative)
 
-## Author / 作者
-
-- **Author / 作者**：simon — 一个不懂代码的 AI 极客 (a non-coder AI geek) <simonsxx@qq.com>
-- **WeChat group / 微信交流群**：simonsxxs
-- **Website / 个人网站**：<https://simonsxx.com>
-- **GitHub**：<https://github.com/simonsxxs>
-- **Gitee**：<https://gitee.com/simonsxx>
-
-This plugin was born from a real-world incident investigation; see [docs/ROOT_CAUSE.md](./docs/ROOT_CAUSE.md) for the full root-cause analysis.
+See the [incident investigation](https://github.com/simonsxxs/dsh-aa-bridge-doctor/blob/main/docs/ROOT_CAUSE.md) for the project background.
 
 ## License
 
-MIT © simon (https://github.com/simonsxxs)
+MIT © simon (https://simonsxx.com)
+
+## 作者
+
+- **作者**：simon，一个不懂代码的AI极客
+- **微信交流群**：simonsxxs
+- **个人网站**：https://simonsxx.com
+- **AI 聚合平台**：https://aiapio.com
+- **GitHub**：https://github.com/simonsxxs
+- **Gitee**：https://gitee.com/simonsxx
