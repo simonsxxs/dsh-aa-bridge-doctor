@@ -167,9 +167,40 @@ export const READY_LINE_SAMPLE =
   '{"kind": "connector.ready", "version": 1, "instanceId": "0a715db127e4a0cb", "pid": 7610, "endpoint": {"unixPath": "/Users/u/.agents-anywhere/router/0a715db127e4a0cb.sock"}, "key": "mk_host_2f3202acf0c07ccce66ce7b01f84622fbb61e7d5d9e936d40a48cdca78e91eaa"}'
 
 /**
+ * 纯函数：净化代理排除列表（v0.3.5）。
+ * `no_proxy`/`NO_PROXY` 里的**方括号 IPv6 条目**（如 `[::1]`）会让 httpx 0.28.1 的
+ * 环境代理解析在 Client 构造时抛 `InvalidURL: Invalid port: ':1]'`——Connector 的
+ * `_new_http_client`（trust_env=True）因此在启动 82ms 内死亡（2026-11-30 本机实录；
+ * 复现：no_proxy=[::1] 单独即崩，::1 不带括号则 OK）。
+ * 处理：剔除方括号条目、去重，其余条目与代理设置原样保留（用户走本地代理出网是刚需，
+ * 绝不清空代理变量本身）。返回新 env；无需净化时返回原引用。
+ */
+export function sanitizeNoProxyEnv(env: Record<string, string>): Record<string, string> {
+  const keys = ['no_proxy', 'NO_PROXY']
+  const relevant = keys.filter((k) => typeof env[k] === 'string' && env[k].includes('['))
+  if (relevant.length === 0) return env
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(env)) {
+    if (relevant.includes(k)) {
+      const kept = v
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && !/^\[.*\]$/.test(s))
+      const deduped = [...new Set(kept)]
+      if (deduped.length === 0) continue // 全部为括号条目 → 直接移除该变量
+      out[k] = deduped.join(',')
+    } else {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+/**
  * spawn Connector（rpc 模式）：stdin 持有（生命周期语义，见 heldChildren）+ stdout 管道捕获
  * connector.ready 行。v0.3.4：仅 spawn 不够——rpc 模式的 Connector 只是本地控制壳，
  * 真正的桥接要由调用方经本地 MeshCall 调 aa.local.v2.Control.start（等价面板「启动」）。
+ * v0.3.5：子进程 env 经 sanitizeNoProxyEnv 净化（方括号 no_proxy 条目会让 httpx 构造即崩）。
  */
 export function spawnConnectorDetached(
   prog: string,
@@ -180,7 +211,7 @@ export function spawnConnectorDetached(
     const child = spawn(prog, args, {
       detached: true,
       stdio: ['pipe', 'pipe', 'ignore'],
-      env: { ...process.env, ...env },
+      env: sanitizeNoProxyEnv({ ...process.env, ...env } as Record<string, string>),
     })
     child.once('error', () => {})
     // 持有引用直到子进程退出：stdin 管道必须伴随后续进程的整个生命周期，

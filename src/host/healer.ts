@@ -31,6 +31,8 @@ const VERIFY_WINDOW_MS = 8_000
 const READY_TIMEOUT_MS = 30_000
 /** MeshCall 控制通道连接/调用上限 */
 const CONTROL_TIMEOUT_MS = 15_000
+/** Control.start 后的运行复核等待（runtime 致命异常毫秒级即死；网络慢连接仍在运行态重试） */
+const START_VERIFY_WAIT_MS = 5_000
 
 /** Connector 合法解释器 allowlist（comm 基名匹配，大小写不敏感）：
  *  uv 直接跑、uv run 最终 exec 到 venv python（macOS 上 comm 可能是 Python.app 路径）、
@@ -268,6 +270,8 @@ export class Healer {
    * aa.local.v2.Control.start（幂等：runtime 已在跑则直接返回状态）。
    * rpc 模式的 Connector 只是本地控制壳，没有这一步桥接永远不会建立
    * （2026-11-30 实测：进程存活但无 TCP 连接、无心跳写入）。
+   * v0.3.5：start 返回 ok 只代表控制命令被接受——runtime 致命异常会在毫秒级死亡
+   * （如坏代理环境让 httpx 构造即崩），等 5 秒后 getState 复核仍在运行才算恢复。
    * 任何一步失败即回收壳进程——半死状态比明确失败更误导。
    */
   private async startBridge(pid: number, ready: Promise<ConnectorReady> | undefined): Promise<{ ok: boolean; detail: string }> {
@@ -282,8 +286,20 @@ export class Healer {
       return { ok: false, detail }
     }
     try {
-      await this.withTimeout(this.controlStart(info), CONTROL_TIMEOUT_MS * 2, 'Control.start 调用失败/超时')
-      return { ok: true, detail: 'aa.local.v2.Control.start 已确认' }
+      await this.withTimeout(this.controlCall(info, 'start', { config: null }), CONTROL_TIMEOUT_MS * 2, 'Control.start 调用失败/超时')
+      await new Promise((r) => setTimeout(r, START_VERIFY_WAIT_MS))
+      const state = (await this.withTimeout(this.controlCall(info, 'getState'), CONTROL_TIMEOUT_MS, 'Control.getState 调用失败/超时')) as {
+        running?: boolean
+        status?: string
+        lastError?: string | null
+      }
+      if (!state || state.running === false) {
+        const detail = `start 后 runtime 未能存活（status=${state?.status ?? '?'} lastError=${state?.lastError ?? '无'}）`
+        this.log(`起桥失败（回收壳进程）: ${detail}`)
+        await terminate(pid)
+        return { ok: false, detail }
+      }
+      return { ok: true, detail: 'aa.local.v2.Control.start 已确认，runtime 运行中' }
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err)
       this.log(`起桥失败（回收壳进程）: ${detail}`)
@@ -294,13 +310,13 @@ export class Healer {
 
   /** 经本地 Router 直连 Connector 控制面（与官方插件 lib/index.js connect() 同构）。
    *  meshcall 与官方插件同版本（0.3.0），协议与内置 Connector 兼容。 */
-  private async controlStart(info: ConnectorReady): Promise<void> {
+  private async controlCall(info: ConnectorReady, method: 'start' | 'getState', params: Record<string, unknown> = {}): Promise<unknown> {
     const { Router, Mesh } = await import('meshcall')
     const router = new Router(info.endpoint as { unixPath?: string; pipe?: string })
     const mesh = new Mesh(router, { token: info.key, peerId: `dsh-bridge-doctor-${info.instanceId}` })
     try {
       await mesh.connect()
-      await mesh.unary('aa.local.v2.Control', 'start', { config: null }, {})
+      return await mesh.unary('aa.local.v2.Control', method, params, {})
     } finally {
       await mesh.close().catch(() => {})
     }

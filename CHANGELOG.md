@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.5 (2026-11-30)
+
+0.3.4 端到端验证挖出第三个叠加根因（环境层）：`Control.start` 成功后 runtime **82 毫秒即死**，`getState().lastError = "Invalid port: ':1]'"`。
+
+- **根因**：本机 `no_proxy`/`NO_PROXY` 含**方括号 IPv6 条目 `[::1]`**，httpx 0.28.1 环境代理解析在 Client 构造时即抛 `InvalidURL`（实测：单条 `[::1]` 即崩；不带括号的 `::1` 则 OK）——Connector `_new_http_client` 的 `trust_env=True` 首行就中招。任何带这类条目的用户都会复现，与插件无关但插件能兜住
+- **净化（spawn 层）**：新增 `sanitizeNoProxyEnv`——子进程 env 中的 no_proxy 剔除方括号条目并去重，**代理变量本身原样保留**（用户走本地代理出网是刚需，绝不清空）
+- **复核（控制面层）**：`Control.start` 返回 ok 只代表命令被接受；start 后等 5 秒用 `getState` 复核 `running=true` 才算恢复成功，失败即回收壳进程并把 `lastError` 带进恢复结果——半死状态比明确失败更误导，0.3.4 的「恢复正常」误报正是被失败日志的"新鲜度"骗过
+- 测试 83 项全绿（新增净化 4 场景）
+
 ## 0.3.4 (2026-11-30)
 
 0.3.3 同日续作——真机端到端验证发现「拉起的 Connector 只是壳」：进程存活、本地 router 监听，但**无 TCP 连接、无心跳写入**，手机端依旧离线。根因：`anywhere-cli rpc` 模式的 Connector 只是本地控制壳，真正的桥接由控制面触发（官方插件 spawn 后还会等 `connector.ready` → 连本地 Router → 调 `aa.local.v2.Control.restart`，等价面板「启动 Connector」）；0.3.3 及以前只做了 spawn 这一半。

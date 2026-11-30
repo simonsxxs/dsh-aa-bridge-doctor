@@ -73,12 +73,14 @@ export declare class Healer {
      * aa.local.v2.Control.start（幂等：runtime 已在跑则直接返回状态）。
      * rpc 模式的 Connector 只是本地控制壳，没有这一步桥接永远不会建立
      * （2026-11-30 实测：进程存活但无 TCP 连接、无心跳写入）。
+     * v0.3.5：start 返回 ok 只代表控制命令被接受——runtime 致命异常会在毫秒级死亡
+     * （如坏代理环境让 httpx 构造即崩），等 5 秒后 getState 复核仍在运行才算恢复。
      * 任何一步失败即回收壳进程——半死状态比明确失败更误导。
      */
     private startBridge;
     /** 经本地 Router 直连 Connector 控制面（与官方插件 lib/index.js connect() 同构）。
      *  meshcall 与官方插件同版本（0.3.0），协议与内置 Connector 兼容。 */
-    private controlStart;
+    private controlCall;
     private withTimeout;
     /** 双因子身份确认：argv 绑定本机安装（config 路径 + sourceDir）+ comm 锚定本机安装物。
      *  任一因子为 false → false（确认不是）；任一为 null（无法获取）→ null（Fail Closed）；

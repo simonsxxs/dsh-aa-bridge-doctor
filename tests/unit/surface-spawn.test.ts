@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { shouldSurfaceAbnormal } from '../../src/host/index.js'
-import { parseConnectorReady, READY_LINE_SAMPLE, spawnConnectorDetached, spawnDetached } from '../../src/host/process.js'
+import { parseConnectorReady, READY_LINE_SAMPLE, sanitizeNoProxyEnv, spawnConnectorDetached, spawnDetached } from '../../src/host/process.js'
 import { isAlive } from '../../src/host/process.js'
 
 const MIN = 60_000
@@ -118,5 +118,38 @@ describe('process.spawnConnectorDetached（ready 捕获，v0.3.4）', () => {
     const r = spawnConnectorDetached(process.execPath, ['-e', script], {})
     assert.equal(r.ok, true)
     await assert.rejects(r.ready!, /就绪前退出/)
+  })
+})
+
+describe('process.sanitizeNoProxyEnv（方括号 no_proxy 条目净化，v0.3.5）', () => {
+  const PROXY = { http_proxy: 'http://127.0.0.1:7897', https_proxy: 'http://127.0.0.1:7897' }
+
+  it('2026-11-30 事故实录形态：剔除 [::1]，保留其余与代理设置', () => {
+    const env = {
+      ...PROXY,
+      no_proxy: '192.168.31.120,198.18.0.1,.local,localhost,127.0.0.1,::1,[::1]',
+      NO_PROXY: '192.168.31.120,198.18.0.1,.local,localhost,127.0.0.1,::1,[::1]',
+    }
+    const out = sanitizeNoProxyEnv(env) as Record<string, string>
+    assert.equal(out.no_proxy, '192.168.31.120,198.18.0.1,.local,localhost,127.0.0.1,::1')
+    assert.equal(out.NO_PROXY, out.no_proxy)
+    assert.equal(out.http_proxy, PROXY.http_proxy, '代理本身绝不能动（用户出网刚需）')
+    assert.equal(out.https_proxy, PROXY.https_proxy)
+  })
+
+  it('无方括号条目 → 返回原引用（零开销快路径）', () => {
+    const env = { ...PROXY, no_proxy: 'localhost,::1' }
+    assert.equal(sanitizeNoProxyEnv(env), env)
+  })
+
+  it('全为括号条目 → 移除该变量', () => {
+    const out = sanitizeNoProxyEnv({ no_proxy: '[::1]', NO_PROXY: '[::1]' }) as Record<string, string>
+    assert.equal(out.no_proxy, undefined)
+    assert.equal(out.NO_PROXY, undefined)
+  })
+
+  it('重复条目去重', () => {
+    const out = sanitizeNoProxyEnv({ no_proxy: 'a,b,[::1],a' }) as Record<string, string>
+    assert.equal(out.no_proxy, 'a,b')
   })
 })
