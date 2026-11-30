@@ -24,6 +24,34 @@ export interface RelaunchResult {
 export declare function spawnDetached(prog: string, args: string[], env: Record<string, string>): RelaunchResult;
 /** ps 命令行兜底路径：切分后校验 args[0] 真实存在才返回（防空格切坏） */
 export declare function safeArgsFromCommandLine(commandLine: string): string[] | null;
+/** connector.ready 就绪行（TECHNICAL.md：stdout 只用于 `anywhere-cli rpc` 启动时的一行就绪信息） */
+export interface ConnectorReady {
+    instanceId: string;
+    pid: number;
+    endpoint: {
+        unixPath?: string;
+        pipe?: string;
+    };
+    key: string;
+}
+/**
+ * 纯函数：解析并校验 connector.ready 行。形不符（协议错误/伪造）→ null。
+ * 校验规则对齐官方插件 lib/index.js parseReadyLine：kind/version/endpoint/pid/key(mk_ 前缀)。
+ */
+export declare function parseConnectorReady(line: string): ConnectorReady | null;
+/** 正常就绪行（本机 connector 实测样本形态） */
+export declare const READY_LINE_SAMPLE = "{\"kind\": \"connector.ready\", \"version\": 1, \"instanceId\": \"0a715db127e4a0cb\", \"pid\": 7610, \"endpoint\": {\"unixPath\": \"/Users/u/.agents-anywhere/router/0a715db127e4a0cb.sock\"}, \"key\": \"mk_host_2f3202acf0c07ccce66ce7b01f84622fbb61e7d5d9e936d40a48cdca78e91eaa\"}";
+/**
+ * spawn Connector（rpc 模式）：stdin 持有（生命周期语义，见 heldChildren）+ stdout 管道捕获
+ * connector.ready 行。v0.3.4：仅 spawn 不够——rpc 模式的 Connector 只是本地控制壳，
+ * 真正的桥接要由调用方经本地 MeshCall 调 aa.local.v2.Control.start（等价面板「启动」）。
+ */
+export declare function spawnConnectorDetached(prog: string, args: string[], env: Record<string, string>): {
+    ok: boolean;
+    pid?: number;
+    ready?: Promise<ConnectorReady>;
+    error?: string;
+};
 /**
  * 优雅终止：先 SIGTERM，等待最多 10 秒，仍存活则 SIGKILL。
  * 评审修复 #3：传入 verify 时，SIGKILL 前复核进程身份——SIGTERM 后 PID 若被

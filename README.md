@@ -32,7 +32,7 @@
 
 护栏：冷却时间（`cooldownMinutes`）、每日上限（`maxRestartsPerDay`）、所有动作写入 `~/.agents-anywhere/bridge-doctor/bridge-doctor.log`。
 
-拉起方式：优先复用 **DSH NEXT 内置的 uv**（`app.asar.unpacked/@dataiku/uv`）直接构造 argv（空格路径安全），兜底 PATH 上的 `uv`。终止前先做 PID 身份校验（无法确认即放弃——Fail Closed）与启动条件预检；拉起后做存活验证（8 秒窗口）。**v0.3.3：拉起的进程持有 stdin 管道**——Connector 以「stdin EOF」为退出信号（`serve_host → wait_for_stdin_eof`），旧版 `stdio:'ignore'` 会让它秒退（拉起即死，被 exit=0 策略掩盖）；现管道随本插件进程存活，DSH 退出时 Connector 收到 EOF 干净退出，与官方插件生命周期一致。
+拉起方式：优先复用 **DSH NEXT 内置的 uv**（`app.asar.unpacked/@dataiku/uv`）直接构造 argv（空格路径安全），兜底 PATH 上的 `uv`。终止前先做 PID 身份校验（无法确认即放弃——Fail Closed）与启动条件预检；拉起后做存活验证（8 秒窗口）。**v0.3.3：拉起的进程持有 stdin 管道**——Connector 以「stdin EOF」为退出信号（`serve_host → wait_for_stdin_eof`），旧版 `stdio:'ignore'` 会让它秒退（拉起即死，被 exit=0 策略掩盖）；现管道随本插件进程存活，DSH 退出时 Connector 收到 EOF 干净退出，与官方插件生命周期一致。**v0.3.4：拉起后还会经本地 MeshCall（meshcall@0.3.0，与官方插件同版本）调 `aa.local.v2.Control.start` 真正起桥**——rpc 模式的 Connector 只是本地控制壳，缺这一步桥接永远不会建立；就绪行协议校验对齐官方 parseReadyLine，任何一步失败即回收壳进程。进程存活信号优先读运行记录的 `runtime.pid`，v2 记录（无 pid 字段）回退到本会话拉起的 pid。
 
 ## 安装 / Install
 

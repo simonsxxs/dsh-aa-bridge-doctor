@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { shouldSurfaceAbnormal } from '../../src/host/index.js'
-import { spawnDetached } from '../../src/host/process.js'
+import { parseConnectorReady, READY_LINE_SAMPLE, spawnConnectorDetached, spawnDetached } from '../../src/host/process.js'
 import { isAlive } from '../../src/host/process.js'
 
 const MIN = 60_000
@@ -62,5 +62,61 @@ describe('process.spawnDetached（stdin 持有，v0.3.3 核心修复）', () => 
     assert.equal(r.ok, true)
     await sleep(800)
     assert.equal(await isAlive(r.pid!), false, 'echo 应已自然退出')
+  })
+})
+
+describe('process.parseConnectorReady（就绪行协议校验，v0.3.4）', () => {
+  it('本机实测样本形态 → 解析出 instanceId/pid/endpoint/key', () => {
+    const r = parseConnectorReady(READY_LINE_SAMPLE)
+    assert.ok(r)
+    assert.equal(r.instanceId, '0a715db127e4a0cb')
+    assert.equal(r.pid, 7610)
+    assert.equal(r.endpoint.unixPath, '/Users/u/.agents-anywhere/router/0a715db127e4a0cb.sock')
+    assert.ok(r.key.startsWith('mk_'))
+  })
+
+  it('kind 或 version 不符 → null', () => {
+    assert.equal(parseConnectorReady('{"kind":"other.ready","version":1,"pid":1,"instanceId":"x","endpoint":{"unixPath":"/a.sock"},"key":"mk_k"}'), null)
+    assert.equal(parseConnectorReady('{"kind":"connector.ready","version":2,"pid":1,"instanceId":"x","endpoint":{"unixPath":"/a.sock"},"key":"mk_k"}'), null)
+  })
+
+  it('key 非 mk_ 前缀 / 缺 endpoint / pid 非整数 → null（对齐官方 parseReadyLine 校验）', () => {
+    assert.equal(parseConnectorReady('{"kind":"connector.ready","version":1,"pid":1,"instanceId":"x","endpoint":{"unixPath":"/a.sock"},"key":"bad"}'), null)
+    assert.equal(parseConnectorReady('{"kind":"connector.ready","version":1,"pid":1,"instanceId":"x","key":"mk_k"}'), null)
+    assert.equal(parseConnectorReady('{"kind":"connector.ready","version":1,"pid":"7","instanceId":"x","endpoint":{"unixPath":"/a.sock"},"key":"mk_k"}'), null)
+  })
+
+  it('非 JSON / 空串 → null', () => {
+    assert.equal(parseConnectorReady('not json'), null)
+    assert.equal(parseConnectorReady(''), null)
+  })
+})
+
+describe('process.spawnConnectorDetached（ready 捕获，v0.3.4）', () => {
+  it('子进程打印就绪行后常驻 → ready 解析成功且进程存活（stdin 持有）', async () => {
+    const script = `process.stdout.write(${JSON.stringify(READY_LINE_SAMPLE)} + "\\n"); setInterval(() => {}, 1000)`
+    const r = spawnConnectorDetached(process.execPath, ['-e', script], {})
+    assert.equal(r.ok, true)
+    assert.ok(r.pid && r.ready)
+    try {
+      const ready = await r.ready
+      assert.equal(ready.instanceId, '0a715db127e4a0cb')
+      assert.ok(ready.endpoint.unixPath?.endsWith('.sock'))
+      await sleep(300)
+      assert.equal(await isAlive(r.pid!), true, '伪 Connector 应仍存活')
+    } finally {
+      try {
+        process.kill(r.pid!, 'SIGKILL')
+      } catch {
+        /* 已退出 */
+      }
+    }
+  })
+
+  it('就绪前退出 → ready 拒绝', async () => {
+    const script = 'process.exit(0)' // 不打印就绪行直接退出
+    const r = spawnConnectorDetached(process.execPath, ['-e', script], {})
+    assert.equal(r.ok, true)
+    await assert.rejects(r.ready!, /就绪前退出/)
   })
 })

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.4 (2026-11-30)
+
+0.3.3 同日续作——真机端到端验证发现「拉起的 Connector 只是壳」：进程存活、本地 router 监听，但**无 TCP 连接、无心跳写入**，手机端依旧离线。根因：`anywhere-cli rpc` 模式的 Connector 只是本地控制壳，真正的桥接由控制面触发（官方插件 spawn 后还会等 `connector.ready` → 连本地 Router → 调 `aa.local.v2.Control.restart`，等价面板「启动 Connector」）；0.3.3 及以前只做了 spawn 这一半。
+
+- **Layer-2 起桥（本版核心）**：拉起 → 捕获 stdout `connector.ready` 行（协议校验对齐官方 parseReadyLine）→ 经本地 Router/Mesh（**meshcall@0.3.0**，与官方插件同版本，协议与内置 Connector 兼容）调 `aa.local.v2.Control.start`（幂等：runtime 已在跑则直接返回状态）→ 成功才算恢复。任何一步失败即回收壳进程——半死状态比明确失败更误导
+- **v2 运行记录盲区**：本机 `connector-runtime.json` 已升级为 v2 格式（无 `runtime.pid` 字段），旧判定逻辑会永久误判 `exited` → 冷却一过就重复拉起重复实例。现回退到本会话内本 Doctor 拉起的 pid（仅会话内存，防 pid 复用误判）；官方插件拉起时记录带 pid 的老路径不受影响
+- 测试 79 项全绿（新增就绪行协议校验 4 场景 + ready 捕获 2 场景）
+
 ## 0.3.3 (2026-11-30)
 
 2026-11-30 早高峰事故修复：DSH 重启后官方 AA 插件未自启 Connector，且本插件因「exit=0 永不拉起」策略只能每 30 秒发一条通知干喊，通知中心被灌满，手机离线直到人工干预。排查中挖出两个叠加缺陷与一个被掩盖的核心 bug：

@@ -42,6 +42,9 @@ export declare class Healer {
      *  此前 canHeal 每轮重读磁盘，状态文件写失败（EACCES 等）会让内存记账被清空，
      *  冷却与每日配额完全失效。内存化后，写失败仅影响跨会话持久化，会话内限流始终有效。 */
     private state;
+    /** 本会话内由本 Doctor 拉起的 Connector pid（v2 运行记录无 runtime.pid 时的存活信号回退源；
+     *  仅会话内存——跨会话 pid 可能被复用，不可持久化） */
+    launchedPid: number | null;
     constructor(paths: AaPaths, log: (line: string) => void, 
     /** 自定义 uv 路径（对齐官方 AA 配置同名项）；留空自动发现 */
     uvPath?: string);
@@ -55,7 +58,8 @@ export declare class Healer {
     };
     /**
      * 场景一：进程已退出且无人拉起（dsh-desktop#1334）。旧进程已死、租约自然空闲，重新拉起无冲突风险。
-     * 拉起后做存活验证（等待 VERIFY_WINDOW_MS 再确认），避免"报告成功但进程立即死亡"。
+     * 拉起后做存活验证（等待 VERIFY_WINDOW_MS 再确认）+ Control.start 起桥（v0.3.4），
+     * 避免"报告成功但进程立即死亡"与"壳进程活着但桥接从未建立"。
      */
     relaunchExited(envKind?: string): Promise<HealerOutcome>;
     /**
@@ -64,6 +68,18 @@ export declare class Healer {
      * 任何一步不满足即中止，绝不"先杀后发现拉不起来"。
      */
     restartWedged(pid: number, envKind?: string): Promise<HealerOutcome>;
+    /**
+     * Layer-2 起桥（v0.3.4 核心）：等 connector.ready → 本地 MeshCall 调
+     * aa.local.v2.Control.start（幂等：runtime 已在跑则直接返回状态）。
+     * rpc 模式的 Connector 只是本地控制壳，没有这一步桥接永远不会建立
+     * （2026-11-30 实测：进程存活但无 TCP 连接、无心跳写入）。
+     * 任何一步失败即回收壳进程——半死状态比明确失败更误导。
+     */
+    private startBridge;
+    /** 经本地 Router 直连 Connector 控制面（与官方插件 lib/index.js connect() 同构）。
+     *  meshcall 与官方插件同版本（0.3.0），协议与内置 Connector 兼容。 */
+    private controlStart;
+    private withTimeout;
     /** 双因子身份确认：argv 绑定本机安装（config 路径 + sourceDir）+ comm 锚定本机安装物。
      *  任一因子为 false → false（确认不是）；任一为 null（无法获取）→ null（Fail Closed）；
      *  双 true → true。 */
@@ -79,7 +95,8 @@ export declare class Healer {
      */
     private verifyLaunched;
     /**
-     * 拉起 Connector：主路径 = 直接构造 argv（uv + run + --directory …，空格安全）；
+     * 拉起 Connector（v0.3.4：spawnConnectorDetached = stdin 持有 + stdout 捕获 ready 行）；
+     * 主路径 = 直接构造 argv（uv + run + --directory …，空格安全）；
      * 兜底 = ps 捕获命令行切分（仅当首个 token 是真实存在的文件）。
      */
     private launch;

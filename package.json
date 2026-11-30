@@ -1,6 +1,6 @@
 {
   "name": "dsh-aa-bridge-doctor",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Detect and auto-recover Agents Anywhere bridge wedge (persistent device offline) for DeepSeek Harness",
   "repository": {
     "type": "git",
@@ -67,5 +67,8 @@
     "watchdog",
     "self-healing",
     "bridge-doctor"
-  ]
+  ],
+  "dependencies": {
+    "meshcall": "0.3.0"
+  }
 }

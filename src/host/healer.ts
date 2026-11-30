@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
-import { isAlive, getCommandLine, getExecutablePath, safeArgsFromCommandLine, splitCommandLine, spawnDetached, terminate } from './process.js'
+import { isAlive, getCommandLine, getExecutablePath, safeArgsFromCommandLine, splitCommandLine, spawnConnectorDetached, terminate, type ConnectorReady } from './process.js'
 import type { AaPaths } from './paths.js'
 
 export interface HealerState {
@@ -27,6 +27,10 @@ interface LaunchPlan {
 
 /** 新进程存活验证窗口：拉起后等待该时长再确认存活（覆盖 spawn 异步 error/立即退出的情形） */
 const VERIFY_WINDOW_MS = 8_000
+/** connector.ready 行等待上限（官方插件 firstRequestTimeout 同量级） */
+const READY_TIMEOUT_MS = 30_000
+/** MeshCall 控制通道连接/调用上限 */
+const CONTROL_TIMEOUT_MS = 15_000
 
 /** Connector 合法解释器 allowlist（comm 基名匹配，大小写不敏感）：
  *  uv 直接跑、uv run 最终 exec 到 venv python（macOS 上 comm 可能是 Python.app 路径）、
@@ -100,6 +104,9 @@ export class Healer {
    *  此前 canHeal 每轮重读磁盘，状态文件写失败（EACCES 等）会让内存记账被清空，
    *  冷却与每日配额完全失效。内存化后，写失败仅影响跨会话持久化，会话内限流始终有效。 */
   private state: HealerState
+  /** 本会话内由本 Doctor 拉起的 Connector pid（v2 运行记录无 runtime.pid 时的存活信号回退源；
+   *  仅会话内存——跨会话 pid 可能被复用，不可持久化） */
+  launchedPid: number | null = null
 
   constructor(
     private readonly paths: AaPaths,
@@ -155,7 +162,8 @@ export class Healer {
 
   /**
    * 场景一：进程已退出且无人拉起（dsh-desktop#1334）。旧进程已死、租约自然空闲，重新拉起无冲突风险。
-   * 拉起后做存活验证（等待 VERIFY_WINDOW_MS 再确认），避免"报告成功但进程立即死亡"。
+   * 拉起后做存活验证（等待 VERIFY_WINDOW_MS 再确认）+ Control.start 起桥（v0.3.4），
+   * 避免"报告成功但进程立即死亡"与"壳进程活着但桥接从未建立"。
    */
   async relaunchExited(envKind = 'dsh-plugin'): Promise<HealerOutcome> {
     this.log('处理：Connector 进程退出，尝试重新拉起')
@@ -175,8 +183,14 @@ export class Healer {
       this.log(`拉起后验证失败: ${verified.detail}`)
       return { action: 'relaunch', ok: false, detail: `进程拉起后 ${VERIFY_WINDOW_MS / 1000}s 内退出（${verified.detail}）` }
     }
-    this.log(`重新拉起成功并通过存活验证 pid=${launched.pid}（${launched.source}）`)
-    return { action: 'relaunch', ok: true, pid: launched.pid, detail: `pid=${launched.pid}（已验证存活）` }
+    this.launchedPid = launched.pid!
+    const bridge = await this.startBridge(launched.pid!, launched.ready)
+    if (!bridge.ok) {
+      this.launchedPid = null
+      return { action: 'relaunch', ok: false, pid: launched.pid!, detail: bridge.detail }
+    }
+    this.log(`重新拉起成功：进程存活 + 桥接已启动 pid=${launched.pid}（${launched.source}）`)
+    return { action: 'relaunch', ok: true, pid: launched.pid, detail: `pid=${launched.pid}（进程存活 + 桥接已启动）` }
   }
 
   /**
@@ -228,7 +242,7 @@ export class Healer {
       return { action: 'restart', ok: false, detail: '终止过程中 PID 身份发生变化，已防御中止（未拉起新进程）' }
     }
     this.log(`旧进程终止结果: ${stop}`)
-    // 4) 拉起 + 验证
+    // 4) 拉起 + 验证 + 起桥
     const launched = await this.launch(envKind, commandLine)
     if (!launched.ok) {
       this.log(`重启失败: ${launched.error}`)
@@ -239,8 +253,74 @@ export class Healer {
       this.log(`拉起后验证失败: ${verified.detail}`)
       return { action: 'restart', ok: false, detail: `进程拉起后 ${VERIFY_WINDOW_MS / 1000}s 内退出（${verified.detail}）` }
     }
-    this.log(`重启成功并通过存活验证 pid=${launched.pid}（${launched.source}）`)
-    return { action: 'restart', ok: true, pid: launched.pid, detail: `pid=${launched.pid}（已验证存活，${launched.source}）` }
+    this.launchedPid = launched.pid!
+    const bridge = await this.startBridge(launched.pid!, launched.ready)
+    if (!bridge.ok) {
+      this.launchedPid = null
+      return { action: 'restart', ok: false, pid: launched.pid!, detail: bridge.detail }
+    }
+    this.log(`重启成功：进程存活 + 桥接已启动 pid=${launched.pid}（${launched.source}）`)
+    return { action: 'restart', ok: true, pid: launched.pid, detail: `pid=${launched.pid}（进程存活 + 桥接已启动，${launched.source}）` }
+  }
+
+  /**
+   * Layer-2 起桥（v0.3.4 核心）：等 connector.ready → 本地 MeshCall 调
+   * aa.local.v2.Control.start（幂等：runtime 已在跑则直接返回状态）。
+   * rpc 模式的 Connector 只是本地控制壳，没有这一步桥接永远不会建立
+   * （2026-11-30 实测：进程存活但无 TCP 连接、无心跳写入）。
+   * 任何一步失败即回收壳进程——半死状态比明确失败更误导。
+   */
+  private async startBridge(pid: number, ready: Promise<ConnectorReady> | undefined): Promise<{ ok: boolean; detail: string }> {
+    if (!ready) return { ok: false, detail: 'spawn 未返回 ready 通道（内部错误）' }
+    let info: ConnectorReady
+    try {
+      info = await this.withTimeout(ready, READY_TIMEOUT_MS, '等待 connector.ready 超时')
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err)
+      this.log(`起桥失败（回收壳进程）: ${detail}`)
+      await terminate(pid)
+      return { ok: false, detail }
+    }
+    try {
+      await this.withTimeout(this.controlStart(info), CONTROL_TIMEOUT_MS * 2, 'Control.start 调用失败/超时')
+      return { ok: true, detail: 'aa.local.v2.Control.start 已确认' }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err)
+      this.log(`起桥失败（回收壳进程）: ${detail}`)
+      await terminate(pid)
+      return { ok: false, detail }
+    }
+  }
+
+  /** 经本地 Router 直连 Connector 控制面（与官方插件 lib/index.js connect() 同构）。
+   *  meshcall 与官方插件同版本（0.3.0），协议与内置 Connector 兼容。 */
+  private async controlStart(info: ConnectorReady): Promise<void> {
+    const { Router, Mesh } = await import('meshcall')
+    const router = new Router(info.endpoint as { unixPath?: string; pipe?: string })
+    const mesh = new Mesh(router, { token: info.key, peerId: `dsh-bridge-doctor-${info.instanceId}` })
+    try {
+      await mesh.connect()
+      await mesh.unary('aa.local.v2.Control', 'start', { config: null }, {})
+    } finally {
+      await mesh.close().catch(() => {})
+    }
+  }
+
+  private withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`${what}（${Math.round(ms / 1000)}s 超时）`)), ms)
+      t.unref?.()
+      p.then(
+        (v) => {
+          clearTimeout(t)
+          resolve(v)
+        },
+        (e) => {
+          clearTimeout(t)
+          reject(e)
+        },
+      )
+    })
   }
 
   /** 双因子身份确认：argv 绑定本机安装（config 路径 + sourceDir）+ comm 锚定本机安装物。
@@ -290,10 +370,11 @@ export class Healer {
   }
 
   /**
-   * 拉起 Connector：主路径 = 直接构造 argv（uv + run + --directory …，空格安全）；
+   * 拉起 Connector（v0.3.4：spawnConnectorDetached = stdin 持有 + stdout 捕获 ready 行）；
+   * 主路径 = 直接构造 argv（uv + run + --directory …，空格安全）；
    * 兜底 = ps 捕获命令行切分（仅当首个 token 是真实存在的文件）。
    */
-  private async launch(envKind: string, capturedCommandLine: string | null): Promise<{ ok: boolean; pid?: number; error?: string; source: string }> {
+  private async launch(envKind: string, capturedCommandLine: string | null): Promise<{ ok: boolean; pid?: number; ready?: Promise<ConnectorReady>; error?: string; source: string }> {
     const sourceDir = this.findConnectorSource()
     const configPath = this.paths.connectorConfig
     if (!sourceDir) return { ok: false, error: `未找到 connector-source 目录（${this.paths.connectorSourceDir}）`, source: 'standard' }
@@ -301,7 +382,7 @@ export class Healer {
 
     const uv = await this.findUvBinary()
     if (uv) {
-      const result = spawnDetached(
+      const result = spawnConnectorDetached(
         uv,
         ['run', '--directory', sourceDir, 'anywhere-cli', 'rpc', '--config', configPath],
         { AA_CONNECTOR_OWNER_KIND: envKind },
@@ -315,7 +396,7 @@ export class Healer {
     if (capturedCommandLine) {
       const args = safeArgsFromCommandLine(capturedCommandLine)
       if (args) {
-        const result = spawnDetached(args[0], args.slice(1), { AA_CONNECTOR_OWNER_KIND: envKind })
+        const result = spawnConnectorDetached(args[0], args.slice(1), { AA_CONNECTOR_OWNER_KIND: envKind })
         if (result.ok) return { ...result, source: 'ps-commandline' }
         this.log(`ps 命令行拉起失败: ${result.error}`)
       } else {
