@@ -16,6 +16,10 @@ export interface RelaunchResult {
  * 以分离进程方式直接 spawn（argv 数组，不经 shell —— 路径含空格也安全）。
  * 必须挂 error 监听：spawn 的失败（如 ENOENT）以异步 error 事件到达，
  * 不监听会导致未捕获异常崩溃宿主；进程死亡本身由调用方的存活验证兜底。
+ *
+ * v0.3.3 核心修复：stdio 从 'ignore' 改为 ['pipe','ignore','ignore'] 并持有 stdin。
+ * 旧写法的 stdin=/dev/null，Connector 启动即读到 EOF、打印 ready 后立刻 exit 0——
+ * "自动拉起"实际是"拉起即死"，此前被 exit=0 永不拉起策略掩盖。
  */
 export declare function spawnDetached(prog: string, args: string[], env: Record<string, string>): RelaunchResult;
 /** ps 命令行兜底路径：切分后校验 args[0] 真实存在才返回（防空格切坏） */

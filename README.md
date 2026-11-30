@@ -25,14 +25,14 @@
 
 | 判定 | 条件 | 默认动作 |
 |---|---|---|
-| `exited` | 记录存在但进程死亡。**退出码甄别**：exit=0/143（主动/受控停止形态）**任何年龄段都不自动拉起**；异常退出码经 10 分钟陈旧窗口后自动拉起（#1334 形态）；无退出记录视为未知死亡、立即允许拉起。退出后若有新实例启动过（running 事件），旧记录不再生效 | 通知；`autoRestartExited` 开启且通过上述甄别时**自动重新拉起**（无租约冲突，安全） |
-| `wedged` | 进程存活且（窗口内失败 ≥ `failureThreshold` **或** AA 日志静默 ≥ `logSilenceMinutes`——事件循环挂死变体） | 通知；`autoRestartWedged` 开启时**自动重启 Connector**（身份校验→预检→SIGTERM→存活验证） |
+| `exited` | 记录存在但进程死亡。**退出码甄别（v0.3.3）**：exit=143（面板停止/SIGTERM）任何年龄段都不自动拉起；exit=0（stdin 关闭受控退出——DSH 退出时宿主关闭管道的形态）新鲜时等待、超过 `cleanExitStaleMinutes`（默认 30 分钟）仍无人处理即自动拉起；异常退出码经 10 分钟陈旧窗口后自动拉起（#1334 形态）；无退出记录视为未知死亡、立即允许拉起。退出后若有新实例启动过（running 事件），旧记录不再生效。实例启动前 60 秒为宽限期（避免与官方插件开机自启竞争） | 通知（状态变化立即、持续异常每 30 分钟一次）；`autoRestartExited` 开启且通过上述甄别时**自动重新拉起**（无租约冲突，安全） |
+| `wedged` | 进程存活且（窗口内失败 ≥ `failureThreshold` **或** AA 日志静默 ≥ `logSilenceMinutes`——事件循环挂死变体） | 通知（去重同上）；`autoRestartWedged` 开启时**自动重启 Connector**（身份校验→预检→SIGTERM→存活验证） |
 | `stuck-syncing` | （需 `checkDeviceApi`）DSH Runtime 卡「正在同步 DSH 会话…」≥ 15 分钟 | 通知恢复指引：设备页对 DeepSeek Harness 重新「一键配置」（#501 形态） |
 | `healthy` / `not-installed` | 其余 | 不动作 |
 
 护栏：冷却时间（`cooldownMinutes`）、每日上限（`maxRestartsPerDay`）、所有动作写入 `~/.agents-anywhere/bridge-doctor/bridge-doctor.log`。
 
-拉起方式：优先复用 **DSH NEXT 内置的 uv**（`app.asar.unpacked/@dataiku/uv`）直接构造 argv（空格路径安全），兜底 PATH 上的 `uv`。终止前先做 PID 身份校验（无法确认即放弃——Fail Closed）与启动条件预检；拉起后做存活验证（8 秒窗口）。注意：拉起使用分离进程（detached），DSH 退出后其存续取决于系统进程管理，**不承诺严格随 DSH 退出**。
+拉起方式：优先复用 **DSH NEXT 内置的 uv**（`app.asar.unpacked/@dataiku/uv`）直接构造 argv（空格路径安全），兜底 PATH 上的 `uv`。终止前先做 PID 身份校验（无法确认即放弃——Fail Closed）与启动条件预检；拉起后做存活验证（8 秒窗口）。**v0.3.3：拉起的进程持有 stdin 管道**——Connector 以「stdin EOF」为退出信号（`serve_host → wait_for_stdin_eof`），旧版 `stdio:'ignore'` 会让它秒退（拉起即死，被 exit=0 策略掩盖）；现管道随本插件进程存活，DSH 退出时 Connector 收到 EOF 干净退出，与官方插件生命周期一致。
 
 ## 安装 / Install
 
@@ -77,6 +77,7 @@ dsh plugin --profile desktop add .
 | `uvPath` | `''` | 自定义 uv 路径（必须是可执行文件；留空自动发现） |
 | `autoRestartExited` | `true` | 进程退出后自动重新拉起 |
 | `autoRestartWedged` | `false` | 卡死时自动重启 Connector（默认仅提醒） |
+| `cleanExitStaleMinutes` | `30` | exit=0（stdin 关闭受控退出）陈旧窗口（分钟）：超过后无人处理即自动拉起；exit=143（面板停止）永不自动拉起 |
 | `failureThreshold` / `windowMinutes` | `4` / `10` | 失败签名（依据 #381 实测 60~120s 节奏反推；旧 5/5 对 120s 节奏漏检） |
 | `logSilenceMinutes` | `15` | 日志静默判定（分钟）：进程存活但 AA 日志无写入 |
 | `cooldownMinutes` / `maxRestartsPerDay` | `60` / `6` | 自动恢复冷却 / 每日上限（失败的恢复尝试同样消耗配额） |

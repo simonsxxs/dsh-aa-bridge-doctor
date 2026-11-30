@@ -5,6 +5,7 @@ export interface Config {
   uvPath?: string
   autoRestartExited?: boolean
   autoRestartWedged?: boolean
+  cleanExitStaleMinutes?: number
   failureThreshold?: number
   windowMinutes?: number
   logSilenceMinutes?: number
@@ -22,6 +23,7 @@ export const Config: z<Config> = z.object({
   uvPath: z.string().default('').description('自定义 uv 路径（留空自动发现：DSH 内置 → PATH → ~/.local/bin）'),
   autoRestartExited: z.boolean().default(true).description('进程退出后自动拉起（dsh-desktop#1334 场景）'),
   autoRestartWedged: z.boolean().default(false).description('卡死时自动重启 Connector（默认仅提醒）'),
+  cleanExitStaleMinutes: z.number().default(30).min(5).max(1440).description('exit=0（stdin 关闭受控退出）陈旧窗口（分钟）：超过后无人处理即自动拉起；exit=143（面板停止）永不自动拉起'),
   failureThreshold: z.number().default(4).min(2).max(100).description('卡死判定：窗口内失败次数阈值'),
   windowMinutes: z.number().default(10).min(1).max(120).description('失败统计窗口（分钟）'),
   logSilenceMinutes: z.number().default(15).min(5).max(240).description('日志静默判定（分钟）：进程存活但 AA 日志无写入'),

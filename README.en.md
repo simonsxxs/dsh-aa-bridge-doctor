@@ -24,14 +24,14 @@ A read-only watcher runs every `pollSeconds` and combines three signals:
 
 | Verdict | Condition | Default action |
 |---|---|---|
-| `exited` | record exists, process dead. **Exit-code triage**: exit=0/143 (deliberate/controlled stop) **never auto-relaunches at any age**; abnormal exit codes auto-relaunch after a 10-minute stale window (dsh-desktop#1334); no exit record = unknown death, relaunch allowed immediately. A newer `[process] running` event invalidates the old exit record | notify; auto-relaunch when `autoRestartExited` and triage passes |
-| `wedged` | process alive AND (failures ≥ `failureThreshold` OR AA log silent ≥ `logSilenceMinutes` — event-loop hang variant) | notify; auto-restart when `autoRestartWedged` (identity check → preflight → SIGTERM → liveness verification) |
+| `exited` | record exists, process dead. **Exit-code triage (v0.3.3)**: exit=143 (panel stop / SIGTERM) never auto-relaunches at any age; exit=0 (stdin-EOF controlled exit — the shape produced when DSH quits and the host closes the pipe) waits fresh, then auto-relaunches after `cleanExitStaleMinutes` (default 30) if nobody handled it; abnormal exit codes auto-relaunch after a 10-minute stale window (dsh-desktop#1334); no exit record = unknown death, relaunch allowed immediately. A newer `[process] running` event invalidates the old exit record. First 60s after plugin start is a grace period (avoids racing the official plugin's own boot-time autostart) | notify (immediately on state change, then every 30 min while it persists); auto-relaunch when `autoRestartExited` and triage passes |
+| `wedged` | process alive AND (failures ≥ `failureThreshold` OR AA log silent ≥ `logSilenceMinutes` — event-loop hang variant) | notify (same dedup); auto-restart when `autoRestartWedged` (identity check → preflight → SIGTERM → liveness verification) |
 | `stuck-syncing` | (needs `checkDeviceApi`) DSH Runtime stuck at "Syncing DSH sessions…" ≥ 15 min | notify with recovery guidance (#501 shape) |
 | `healthy` / `not-installed` | otherwise | no action |
 
 Guardrails: cooldown between heals, per-day cap, PID-reuse protection (never kills a process whose command line isn't the Connector), full action log at `~/.agents-anywhere/bridge-doctor/`.
 
-Relaunch path: prefers the **uv bundled with DSH NEXT** (`app.asar.unpacked/@dataiku/uv`), falls back to `PATH`, constructs argv directly (spaces-safe). Before terminating, the doctor verifies the PID identity (fail-closed: unverifiable means no kill) and pre-flights the launch prerequisites; after launch it verifies the new process survives an 8-second window. Note: the process is spawned detached — its survival after DSH exits depends on system process management and is **not guaranteed to follow DSH**.
+Relaunch path: prefers the **uv bundled with DSH NEXT** (`app.asar.unpacked/@dataiku/uv`), falls back to `PATH`, constructs argv directly (spaces-safe). Before terminating, the doctor verifies the PID identity (fail-closed: unverifiable means no kill) and pre-flights the launch prerequisites; after launch it verifies the new process survives an 8-second window. **v0.3.3: the relaunched process keeps its stdin pipe open** — the Connector treats "stdin EOF" as its exit signal (`serve_host → wait_for_stdin_eof`); the old `stdio:'ignore'` made it exit right after ready (spawn-then-die, previously masked by the exit=0 policy). The pipe now lives with this plugin's process, so when DSH quits the Connector sees EOF and exits cleanly — matching the official plugin's lifecycle.
 
 ## Install
 
@@ -51,6 +51,7 @@ Manual install (verified against real DSH NEXT profiles) — see [README.md 方�
 | `uvPath` | `''` | custom uv path (must be an executable file; empty = auto-discover) |
 | `autoRestartExited` | `true` | auto-relaunch after process exit (guarded) |
 | `autoRestartWedged` | `false` | auto-restart on wedge (default notify-only) |
+| `cleanExitStaleMinutes` | `30` | stale window (minutes) for exit=0 (stdin-EOF controlled exit): auto-relaunch after it if unhandled; exit=143 (panel stop) never auto-relaunches |
 | `failureThreshold` / `windowMinutes` | `4` / `10` | wedge signature (derived from the #381 60–120s cadence; the old 5/5 missed it) |
 | `cooldownMinutes` / `maxRestartsPerDay` | `60` / `6` | anti-flapping |
 | `logSilenceMinutes` | `15` | log-silence detection while the process is alive |

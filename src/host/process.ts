@@ -1,8 +1,17 @@
 import fs from 'node:fs'
-import { execFile, spawn } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
+
+/**
+ * 持有已拉起子进程的引用，防止 GC 关闭 stdin 管道。
+ * Connector 约定「stdin EOF → 优雅退出（exit 0）」（connector/mesh/host.py serve_host
+ * 末尾 wait_for_stdin_eof）——stdin 管道由本进程持有、永不写入、永不主动关闭；
+ * 本进程（DSH）退出时 fd 随之关闭，Connector 收到 EOF 干净退出，与官方插件生命周期一致。
+ * 子进程退出后自动移除引用，避免集合无限增长。
+ */
+const heldChildren = new Set<ChildProcess>()
 
 export async function isAlive(pid: number): Promise<boolean> {
   if (!Number.isInteger(pid) || pid <= 0) return false
@@ -76,17 +85,25 @@ export interface RelaunchResult {
  * 以分离进程方式直接 spawn（argv 数组，不经 shell —— 路径含空格也安全）。
  * 必须挂 error 监听：spawn 的失败（如 ENOENT）以异步 error 事件到达，
  * 不监听会导致未捕获异常崩溃宿主；进程死亡本身由调用方的存活验证兜底。
+ *
+ * v0.3.3 核心修复：stdio 从 'ignore' 改为 ['pipe','ignore','ignore'] 并持有 stdin。
+ * 旧写法的 stdin=/dev/null，Connector 启动即读到 EOF、打印 ready 后立刻 exit 0——
+ * "自动拉起"实际是"拉起即死"，此前被 exit=0 永不拉起策略掩盖。
  */
 export function spawnDetached(prog: string, args: string[], env: Record<string, string>): RelaunchResult {
   try {
     const child = spawn(prog, args, {
       detached: true,
-      stdio: 'ignore',
+      stdio: ['pipe', 'ignore', 'ignore'],
       env: { ...process.env, ...env },
     })
     // 评审修复 #1：吞掉异步 error（ENOENT/EPERM 等），防止未捕获异常；
     // 拉起失败表现为进程立即死亡，由 verifyLaunched 的存活窗口检出。
     child.once('error', () => {})
+    // 持有引用 + 永不 end()：管道保持打开（不写任何数据）；
+    // 本进程退出时 fd 关闭 → Connector 收到 stdin EOF 干净退出。
+    heldChildren.add(child)
+    child.once('exit', () => heldChildren.delete(child))
     child.unref()
     if (typeof child.pid !== 'number') {
       return { ok: false, error: 'spawn 未返回 pid' }

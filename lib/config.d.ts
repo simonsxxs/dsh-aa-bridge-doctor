@@ -4,6 +4,7 @@ export interface Config {
     uvPath?: string;
     autoRestartExited?: boolean;
     autoRestartWedged?: boolean;
+    cleanExitStaleMinutes?: number;
     failureThreshold?: number;
     windowMinutes?: number;
     logSilenceMinutes?: number;

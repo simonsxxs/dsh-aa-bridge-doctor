@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.3 (2026-11-30)
+
+2026-11-30 早高峰事故修复：DSH 重启后官方 AA 插件未自启 Connector，且本插件因「exit=0 永不拉起」策略只能每 30 秒发一条通知干喊，通知中心被灌满，手机离线直到人工干预。排查中挖出两个叠加缺陷与一个被掩盖的核心 bug：
+
+- **拉起即死（核心修复）**：`spawnDetached` 旧用 `stdio:'ignore'`（stdin=/dev/null），而 Connector 以「stdin EOF」为退出信号（`serve_host → wait_for_stdin_eof`）——自动拉起的 Connector 打印 ready 后立刻 exit 0，"拉起"从未真正成功，此前被 exit=0 永不拉起策略掩盖。现改为 `['pipe','ignore','ignore']` 并持有 stdin 管道（不写不关、引用登记防 GC、子进程退出自动清理）：插件进程存活期间 Connector 常驻，DSH 退出时管道关闭 → Connector 收到 EOF 干净退出，与官方插件生命周期一致。回归测试：`cat` 子进程 1.5s 后仍存活
+- **exit=0 陈旧窗口**：exit=0 是「stdin 关闭受控退出」（DSH 退出形态），不是面板停止签名。新鲜时等待，超过 `cleanExitStaleMinutes`（新配置项，默认 30 分钟）无人处理即自动拉起——本次事故的直接解药。exit=143（面板停止/SIGTERM）保持任何年龄段永不拉起（尊重显式人工操作）
+- **启动宽限期**：实例启动前 60 秒不对 exited 自动拉起，避免与官方插件开机自启竞争造成双实例
+- **通知/日志去重**：新增 `shouldSurfaceAbnormal`——状态变化立即呈现，持续同一异常每 30 分钟提醒一次。修复 wedged/exited 每轮轮询（30s）无条件写日志+发通知的刷屏
+
+测试 73 项单测全绿（新增去重 6 场景 + stdin 持有 2 场景 + exit=0 窗口 3 场景）。
+
 ## 0.3.2 (2026-11-09)
 
 社区审核（awesome-dsh-plugin #12877，判据 A）修复——从条目 URL 直接安装现在可用：

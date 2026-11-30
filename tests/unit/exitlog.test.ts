@@ -52,11 +52,25 @@ describe('exitlog.shouldAutoRelaunchExited（退出码甄别 + 陈旧窗口）',
     assert.equal(r.auto, true)
   })
 
-  it('exit=0（正常自退）任何年龄段都不自动拉起——用户主动停止形态', () => {
+  it('exit=0（stdin 关闭受控退出）新鲜 → 等待陈旧窗口（默认 30 分钟，v0.3.3）', () => {
     const fresh = shouldAutoRelaunchExited({ at: new Date(now - 3 * MIN), code: '0' }, now)
-    const stale = shouldAutoRelaunchExited({ at: new Date(now - 4 * 60 * MIN), code: '0' }, now)
+    const mid = shouldAutoRelaunchExited({ at: new Date(now - 20 * MIN), code: '0' }, now)
     assert.equal(fresh.auto, false)
-    assert.equal(stale.auto, false, '即使超过 10 分钟，exit=0 仍是主动停止形态，不自动拉起')
+    assert.equal(mid.auto, false)
+    assert.match(mid.reason, /等待陈旧窗口/)
+  })
+
+  it('exit=0 陈旧（>30 分钟无人处理）→ 允许自动拉起——修复 DSH 重启后官方插件未自启导致永久离线（2026-11-30 事故）', () => {
+    const stale = shouldAutoRelaunchExited({ at: new Date(now - 4 * 60 * MIN), code: '0' }, now)
+    assert.equal(stale.auto, true)
+    assert.match(stale.reason, /陈旧/)
+  })
+
+  it('exit=0 自定义陈旧窗口（如 45 分钟）生效', () => {
+    const at44 = shouldAutoRelaunchExited({ at: new Date(now - 44 * MIN), code: '0' }, now, 10, 45)
+    const at46 = shouldAutoRelaunchExited({ at: new Date(now - 46 * MIN), code: '0' }, now, 10, 45)
+    assert.equal(at44.auto, false)
+    assert.equal(at46.auto, true)
   })
 
   it('exit=143（SIGTERM/面板停止）任何年龄段都不自动拉起——修复"停止后去吃饭回来被拉起"', () => {
